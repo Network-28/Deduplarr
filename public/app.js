@@ -1745,6 +1745,7 @@ function deleteTarget(target, kind, signal) {
       body: JSON.stringify({
         streamId: target.streamId,
         streamKey: target.streamKey,
+        ratingKey: target.ratingKey,
         extension: target.extension,
         title: target.displayTitle || target.streamTitle || target.title,
         sidecarPath: target.sidecarPath,
@@ -1841,8 +1842,10 @@ function delay(ms, signal) {
 
 async function deleteTargetWithRetry(target, kind, signal) {
   let lastError;
+  let retries = 0;
 
   for (let attempt = 0; attempt <= DELETE_TRANSPORT_RETRIES; attempt += 1) {
+    retries = attempt;
     try {
       return await deleteTarget(target, kind, signal);
     } catch (error) {
@@ -1858,7 +1861,7 @@ async function deleteTargetWithRetry(target, kind, signal) {
   }
 
   if (lastError?.details) {
-    lastError.details.retryCount = DELETE_TRANSPORT_RETRIES;
+    lastError.details.retryCount = retries;
   }
   throw lastError;
 }
