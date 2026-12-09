@@ -801,7 +801,11 @@ app.post(
         await client.deleteSubtitleStream(
           String(request.body?.streamId || ""),
           String(request.body?.extension || ""),
-          String(request.body?.streamKey || "")
+          String(request.body?.streamKey || ""),
+          {
+            ratingKey: String(request.body?.ratingKey || ""),
+            sidecarPath: String(request.body?.sidecarPath || "")
+          }
         )
       );
     } catch (error) {
