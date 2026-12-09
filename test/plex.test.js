@@ -324,6 +324,139 @@ test("deleteSubtitleStream does not hide non-404 Plex errors", async (t) => {
   assert.equal(requestCount, 1);
 });
 
+function mockPlex(t, handler) {
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  globalThis.fetch = async (url, options = {}) => {
+    const parsed = new URL(String(url));
+    const request = { method: options.method || "GET", path: parsed.pathname };
+    requests.push(request);
+    return handler(request);
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  return requests;
+}
+
+function itemWithSidecars(streams) {
+  return {
+    MediaContainer: {
+      Metadata: [
+        {
+          ratingKey: "55",
+          type: "movie",
+          Media: [{ id: 1, Part: [{ id: 2, file: "/movies/Film.mkv", Stream: streams }] }]
+        }
+      ]
+    }
+  };
+}
+
+const plexBadRequest = () =>
+  new Response("<html><head><title>Bad Request</title></head></html>", {
+    status: 400,
+    statusText: "Bad Request"
+  });
+const plexNotFound = () => new Response("Not Found", { status: 404, statusText: "Not Found" });
+
+test("deleteSubtitleStream treats a 400 on a fallback target after a 404 as already absent", async (t) => {
+  const requests = mockPlex(t, (request) => {
+    if (request.method === "GET") return Response.json(itemWithSidecars([]));
+    return request.path.endsWith(".srt") ? plexBadRequest() : plexNotFound();
+  });
+
+  const client = new PlexClient({ plexUrl: "http://plex.example:32400", plexToken: "secret" });
+  const result = await client.deleteSubtitleStream("3254676", "srt", "/library/streams/3254676", {
+    ratingKey: "55"
+  });
+
+  assert.equal(result.alreadyAbsent, true);
+  assert.equal(result.deleted, false);
+  assert.deepEqual(
+    requests.filter((request) => request.method === "DELETE").map((request) => request.path),
+    ["/library/streams/3254676", "/library/streams/3254676.srt"]
+  );
+});
+
+test("deleteSubtitleStream does not hide a 400 on the stream's own key", async (t) => {
+  mockPlex(t, () => plexBadRequest());
+  const client = new PlexClient({ plexUrl: "http://plex.example:32400", plexToken: "secret" });
+
+  await assert.rejects(
+    client.deleteSubtitleStream("789", "srt", "/library/streams/789"),
+    /Plex API 400 Bad Request/
+  );
+});
+
+test("deleteSubtitleStream deletes the same sidecar file when Plex gave it a new stream ID", async (t) => {
+  const requests = mockPlex(t, (request) => {
+    if (request.method === "GET") {
+      return Response.json(
+        itemWithSidecars([
+          { id: 901, streamType: 3, key: "/library/streams/901", file: "/movies/Film.en.srt" },
+          { id: 902, streamType: 3, key: "/library/streams/902", file: "/movies/Film.es.srt" }
+        ])
+      );
+    }
+    if (request.path === "/library/streams/901") return new Response("", { status: 200 });
+    return request.path.endsWith(".srt") ? plexBadRequest() : plexNotFound();
+  });
+
+  const client = new PlexClient({ plexUrl: "http://plex.example:32400", plexToken: "secret" });
+  const result = await client.deleteSubtitleStream("789", "srt", "/library/streams/789", {
+    ratingKey: "55",
+    sidecarPath: "/movies/Film.en.srt"
+  });
+
+  assert.deepEqual(result, {
+    deleted: true,
+    target: "/library/streams/901",
+    previousTarget: "/library/streams/789"
+  });
+  assert.equal(requests.at(-1).path, "/library/streams/901");
+});
+
+test("deleteSubtitleStream never guesses a new stream without a matching sidecar path", async (t) => {
+  const requests = mockPlex(t, (request) => {
+    if (request.method === "GET") {
+      return Response.json(
+        itemWithSidecars([
+          { id: 901, streamType: 3, key: "/library/streams/901", file: "/movies/Film.en.srt" }
+        ])
+      );
+    }
+    return plexNotFound();
+  });
+
+  const client = new PlexClient({ plexUrl: "http://plex.example:32400", plexToken: "secret" });
+  const result = await client.deleteSubtitleStream("789", "srt", "/library/streams/789", {
+    ratingKey: "55"
+  });
+
+  assert.equal(result.alreadyAbsent, true);
+  assert.equal(requests.some((request) => request.path === "/library/streams/901"), false);
+});
+
+test("deleteSubtitleStream reports the error when Plex still lists the stream it refused", async (t) => {
+  mockPlex(t, (request) => {
+    if (request.method === "GET") {
+      return Response.json(
+        itemWithSidecars([
+          { id: 789, streamType: 3, key: "/library/streams/789", file: "/movies/Film.en.srt" }
+        ])
+      );
+    }
+    return plexNotFound();
+  });
+
+  const client = new PlexClient({ plexUrl: "http://plex.example:32400", plexToken: "secret" });
+  await assert.rejects(
+    client.deleteSubtitleStream("789", "srt", "/library/streams/789", { ratingKey: "55" }),
+    /Plex API 404/
+  );
+});
+
 test("subtitleDuplicates groups sidecar subtitles and ignores embedded streams", async (t) => {
   const originalFetch = globalThis.fetch;
   const responses = {

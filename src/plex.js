@@ -1084,26 +1084,65 @@ export class PlexClient {
     return { deleted: true, target };
   }
 
-  async deleteSubtitleStream(streamId, extension = "srt", streamKey = "") {
+  async deleteSubtitleStream(streamId, extension = "srt", streamKey = "", options = {}) {
     const targets = subtitleDeleteTargets(streamId, extension, streamKey);
     if (!targets.length) {
       throw new Error("A Plex subtitle stream ID is required for subtitle deletion.");
     }
 
-    for (const target of targets) {
+    // The first target is the stream's own key. The others are guesses that
+    // only matter when Plex no longer knows that key, and Plex answers some of
+    // them with 400 rather than 404, so only the first answer is authoritative.
+    let firstError;
+    for (const [index, target] of targets.entries()) {
       try {
         await this.request(target, {}, { method: "DELETE" });
         return { deleted: true, target };
       } catch (error) {
-        if (error.status !== 404) throw error;
+        if (index === 0) {
+          if (error.status !== 404) throw error;
+          firstError = error;
+        } else if (![400, 404].includes(error.status)) {
+          throw error;
+        }
       }
     }
 
-    return {
+    const absent = {
       deleted: false,
       alreadyAbsent: true,
       target: targets.at(-1),
       attemptedTargets: targets
     };
+
+    const ratingKey = text(options.ratingKey).trim();
+    if (!ratingKey) return absent;
+
+    // Plex no longer has this stream ID. Check the item's current streams:
+    // the sidecar may be gone, or Plex may have re-added it under a new ID.
+    const item = await this.itemDetails(ratingKey);
+    if (!item) return absent;
+
+    const id = text(streamId).trim().replace(/\.[a-z0-9]+$/i, "");
+    const sidecars = asArray(item.Media)
+      .flatMap((media) => asArray(media.Part))
+      .flatMap((part) => streamGroups(part).subtitles)
+      .filter(isSidecarSubtitle);
+
+    if (id && sidecars.some((stream) => text(streamIdFromKey(stream) || stream.id) === id)) {
+      throw firstError;
+    }
+
+    const sidecarPath = text(options.sidecarPath).trim();
+    const moved = sidecarPath
+      ? sidecars.find(
+          (stream) => text(stream.file || stream.path || stream.location).trim() === sidecarPath
+        )
+      : null;
+    const movedTarget = moved ? streamDeletePath(moved.key) : "";
+    if (!movedTarget) return absent;
+
+    await this.request(movedTarget, {}, { method: "DELETE" });
+    return { deleted: true, target: movedTarget, previousTarget: targets[0] };
   }
 }
