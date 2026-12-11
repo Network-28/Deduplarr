@@ -38,6 +38,7 @@ const state = {
     containers: [],
     videoCodecs: [],
     audioCodecs: [],
+    audioLanguages: [],
     subtitleLanguages: [],
     subtitleFormats: [],
     subtitleFlags: []
@@ -46,6 +47,7 @@ const state = {
     containers: new Set(),
     videoCodecs: new Set(),
     audioCodecs: new Set(),
+    audioLanguages: new Set(),
     subtitleLanguages: new Set(),
     subtitleFormats: new Set(),
     subtitleFlags: new Set()
@@ -67,6 +69,11 @@ const preferenceFields = [
     key: "audioCodecs",
     input: "preferredAudioCodecsInput",
     format: (value) => value.toUpperCase()
+  },
+  {
+    key: "audioLanguages",
+    input: "preferredAudioLanguagesInput",
+    format: (value) => value.replace(/\b\w/g, (character) => character.toUpperCase())
   },
   {
     key: "subtitleLanguages",
@@ -162,6 +169,8 @@ const elements = {
   preferredContainersInput: document.querySelector("#preferredContainersInput"),
   preferredVideoCodecsInput: document.querySelector("#preferredVideoCodecsInput"),
   preferredAudioCodecsInput: document.querySelector("#preferredAudioCodecsInput"),
+  preferredAudioLanguagesInput: document.querySelector("#preferredAudioLanguagesInput"),
+  showIgnoredInput: document.querySelector("#showIgnoredInput"),
   preferredSubtitleLanguagesInput: document.querySelector("#preferredSubtitleLanguagesInput"),
   preferredSubtitleFormatsInput: document.querySelector("#preferredSubtitleFormatsInput"),
   preferredSubtitleFlagsInput: document.querySelector("#preferredSubtitleFlagsInput"),
@@ -327,11 +336,17 @@ function preferenceValuesFromScan(scan) {
   const options = {
     containers: [],
     videoCodecs: [],
-    audioCodecs: []
+    audioCodecs: [],
+    audioLanguages: []
   };
 
   for (const group of scan?.groups || []) {
     for (const file of group.files || []) {
+      options.audioLanguages.push(
+        ...(file.audioStreams || [])
+          .map((stream) => stream.language || stream.languageCode)
+          .filter((language) => language && !/^(unknown|und|zxx|mul|root)$/i.test(language))
+      );
       options.containers.push(file.container, file.extension);
       options.videoCodecs.push(file.videoCodec, file.video?.codec);
       options.audioCodecs.push(
@@ -344,7 +359,8 @@ function preferenceValuesFromScan(scan) {
   return {
     containers: uniqueSorted(options.containers),
     videoCodecs: uniqueSorted(options.videoCodecs),
-    audioCodecs: uniqueSorted(options.audioCodecs)
+    audioCodecs: uniqueSorted(options.audioCodecs),
+    audioLanguages: uniqueSorted(options.audioLanguages)
   };
 }
 
@@ -718,6 +734,7 @@ function renderConfig() {
   setPreferenceSelection("containers", state.config.keepPreferences?.containers || []);
   setPreferenceSelection("videoCodecs", state.config.keepPreferences?.videoCodecs || []);
   setPreferenceSelection("audioCodecs", state.config.keepPreferences?.audioCodecs || []);
+  setPreferenceSelection("audioLanguages", state.config.keepPreferences?.audioLanguages || []);
   setPreferenceSelection("subtitleLanguages", state.config.subtitlePreferences?.languages || []);
   setPreferenceSelection("subtitleFormats", state.config.subtitlePreferences?.formats || []);
   setPreferenceSelection("subtitleFlags", state.config.subtitlePreferences?.flags || []);
@@ -766,7 +783,8 @@ function plexFormPayload(includeAuth = false) {
     keepPreferences: {
       containers: splitList(elements.preferredContainersInput.value),
       videoCodecs: splitList(elements.preferredVideoCodecsInput.value),
-      audioCodecs: splitList(elements.preferredAudioCodecsInput.value)
+      audioCodecs: splitList(elements.preferredAudioCodecsInput.value),
+      audioLanguages: splitList(elements.preferredAudioLanguagesInput.value)
     },
     subtitlePreferences: {
       languages: splitList(elements.preferredSubtitleLanguagesInput.value),
@@ -847,14 +865,48 @@ function renderSubtitleStats(stats = {}) {
   elements.subtitleLibraryCount.textContent = stats.libraries || state.libraries.length || 0;
 }
 
-function initializeGroupSelections() {
-  state.groupSelections = new Map();
-  if (state.selectionMode !== "auto") return;
+function isIgnored(group) {
+  return Boolean(state.config?.ignoredGroups?.[group?.id]);
+}
 
+function needsReview(group) {
+  return Boolean(group?.reviewReasons?.length);
+}
+
+// Auto mode only picks keepers where the suggestion is safe to accept without
+// a look: not ignored, and no possible different cut or lost audio language.
+function autoSelectable(group) {
+  return !isIgnored(group) && !needsReview(group);
+}
+
+function selectSuggestedKeepers() {
+  let skipped = 0;
   for (const group of state.scan?.groups || []) {
+    if (isIgnored(group)) continue;
+    if (!autoSelectable(group)) {
+      skipped += 1;
+      continue;
+    }
     const suggested = group.suggestedFileId || group.bestFileId;
     if (suggested) state.groupSelections.set(group.id, suggested);
   }
+  return skipped;
+}
+
+function mediaStats() {
+  const groups = (state.scan?.groups || []).filter((group) => !isIgnored(group));
+  return {
+    ...(state.scan?.stats || {}),
+    groups: groups.length,
+    files: groups.reduce((sum, group) => sum + group.files.length, 0),
+    reclaimableBytes: groups.reduce((sum, group) => sum + groupReclaimableBytes(group), 0)
+  };
+}
+
+function initializeGroupSelections() {
+  state.groupSelections = new Map();
+  if (state.selectionMode !== "auto") return;
+  selectSuggestedKeepers();
 }
 
 function initializeSubtitleSelections() {
@@ -862,11 +914,29 @@ function initializeSubtitleSelections() {
 }
 
 function autoSelectSuggested() {
-  for (const group of state.scan?.groups || []) {
-    const suggested = group.suggestedFileId || group.bestFileId;
-    if (suggested) state.groupSelections.set(group.id, suggested);
-  }
+  const skipped = selectSuggestedKeepers();
   renderGroups();
+  if (skipped) {
+    setMessage(
+      `${skipped} ${skipped === 1 ? "group needs" : "groups need"} a manual look (marked Review) and ${skipped === 1 ? "was" : "were"} not auto-selected.`
+    );
+  }
+}
+
+async function setGroupIgnored(groupId, ignored) {
+  const group = (state.scan?.groups || []).find((candidate) => candidate.id === groupId);
+  try {
+    const { ignoredGroups } = await api("/api/ignore", {
+      method: "POST",
+      body: JSON.stringify({ groupId, ignored, title: group?.title || "" })
+    });
+    state.config = { ...state.config, ignoredGroups };
+    if (ignored) state.groupSelections.delete(groupId);
+    renderStats(mediaStats());
+    renderGroups();
+  } catch (error) {
+    setMessage(error.message, "error");
+  }
 }
 
 function autoSelectSuggestedSubtitles() {
@@ -920,9 +990,14 @@ function fileAudioLabel(file) {
 }
 
 function keepButton(group, file, isSelectedKeep) {
-  const title = isSelectedKeep ? "Selected keeper" : "Select keeper";
+  const ignored = isIgnored(group);
+  const title = ignored
+    ? "Ignored: keeping all versions"
+    : isSelectedKeep
+      ? "Selected keeper"
+      : "Select keeper";
   return `
-    <button class="icon-button keep-file-button ${isSelectedKeep ? "selected" : ""}" data-group-id="${escapeHtml(group.id)}" data-file-id="${escapeHtml(file.id)}" title="${title}">
+    <button class="icon-button keep-file-button ${isSelectedKeep ? "selected" : ""}" data-group-id="${escapeHtml(group.id)}" data-file-id="${escapeHtml(file.id)}" title="${title}" ${ignored ? "disabled" : ""}>
       <i data-lucide="${isSelectedKeep ? "check-circle-2" : "circle"}"></i>
     </button>
   `;
@@ -934,10 +1009,15 @@ function deleteButton(group, file, selectedFileId) {
   // Deleting any part of the kept version would delete the kept version itself.
   const isKeeperVersion =
     !isSelectedKeep && Boolean(keeper) && mediaTargetKey(file) === mediaTargetKey(keeper);
+  const ignored = isIgnored(group);
   const disabled =
-    !state.config?.allowDeletes || !keeper || isSelectedKeep || isKeeperVersion ? "disabled" : "";
+    !state.config?.allowDeletes || ignored || !keeper || isSelectedKeep || isKeeperVersion
+      ? "disabled"
+      : "";
   const title = !state.config?.allowDeletes
     ? "Deletes disabled"
+    : ignored
+      ? "Ignored: keeping all versions"
     : !keeper
       ? "Choose keeper first"
       : isSelectedKeep
@@ -962,6 +1042,7 @@ function rejectedMediaTargets() {
 
   const targets = new Map();
   for (const group of state.scan?.groups || []) {
+    if (isIgnored(group)) continue;
     const keeperId = state.groupSelections.get(group.id);
     const keeper = group.files.find((file) => file.id === keeperId);
     const keeperTarget = mediaTargetKey(keeper);
@@ -1039,7 +1120,9 @@ function updateBulkSubtitleDeleteButton() {
 function renderGroups() {
   updateBulkDeleteButton();
   const query = elements.searchInput.value.trim().toLowerCase();
+  const showIgnored = elements.showIgnoredInput.checked;
   const groups = (state.scan?.groups || []).filter((group) => {
+    if (isIgnored(group) && !showIgnored) return false;
     if (!query) return true;
     return [group.title, group.subtitle, group.libraryTitle, ...group.files.map((file) => file.file)]
       .join(" ")
@@ -1090,19 +1173,37 @@ function renderGroups() {
         })
         .join("");
 
+      const ignored = isIgnored(group);
+      const reviewNotes = ignored
+        ? ""
+        : (group.reviewReasons || [])
+            .map(
+              (reason) => `
+                <div class="review-note">
+                  <i data-lucide="triangle-alert"></i>
+                  <span>${escapeHtml(reason)}. Check before deleting; auto mode skips this item.</span>
+                </div>
+              `
+            )
+            .join("");
       return `
-        <article class="duplicate-group">
+        <article class="duplicate-group ${ignored ? "ignored-group" : ""}">
           <header class="group-header">
             <div class="group-title">
               <h2>${escapeHtml(group.title)}</h2>
               <p>${escapeHtml([group.libraryTitle, group.subtitle].filter(Boolean).join(" | "))}</p>
             </div>
             <div class="group-meta">
+              ${needsReview(group) && !ignored ? '<span class="pill review-pill">Review</span>' : ""}
               <span class="pill">${escapeHtml(group.reason)}</span>
               <span class="pill">${group.files.length} files</span>
-              <span class="pill">${selectedFileId ? "Keeper selected" : "Choose keeper"}</span>
+              <span class="pill">${ignored ? "Keeping all" : selectedFileId ? "Keeper selected" : "Choose keeper"}</span>
+              <button class="text-button ignore-group-button" type="button" data-group-id="${escapeHtml(group.id)}" data-ignored="${ignored ? "true" : "false"}" title="${ignored ? "Show this item in results again" : "Keep every version of this item and hide it from results"}">
+                ${ignored ? "Stop ignoring" : "Keep all"}
+              </button>
             </div>
           </header>
+          ${reviewNotes}
           ${rows}
         </article>
       `;
@@ -1117,6 +1218,11 @@ function renderGroups() {
   });
   elements.duplicatesList.querySelectorAll(".delete-file-button").forEach((button) => {
     button.addEventListener("click", () => openDelete(button.dataset.fileId));
+  });
+  elements.duplicatesList.querySelectorAll(".ignore-group-button").forEach((button) => {
+    button.addEventListener("click", () =>
+      setGroupIgnored(button.dataset.groupId, button.dataset.ignored !== "true")
+    );
   });
   icons();
 }
@@ -1311,7 +1417,7 @@ function openDelete(fileId) {
   const keeper = group?.files.find(
     (candidate) => candidate.id === state.groupSelections.get(group.id)
   );
-  if (!keeper || mediaTargetKey(keeper) === mediaTargetKey(file)) return;
+  if (!keeper || isIgnored(group) || mediaTargetKey(keeper) === mediaTargetKey(file)) return;
   state.activeDelete = {
     kind: "media",
     mode: "single",
@@ -1497,7 +1603,7 @@ function applyMediaScanResult(result) {
   };
   renderPreferenceControls();
   initializeGroupSelections();
-  renderStats(state.scan.stats);
+  renderStats(mediaStats());
   renderGroups();
 }
 
@@ -1749,6 +1855,8 @@ function deleteTarget(target, kind, signal) {
         extension: target.extension,
         title: target.displayTitle || target.streamTitle || target.title,
         sidecarPath: target.sidecarPath,
+        mediaTitle: target.title,
+        mediaFile: target.partFile,
         confirmText: "DELETE"
       })
     });
@@ -2094,7 +2202,7 @@ async function deleteActiveFile(event) {
       renderSubtitleGroups();
     } else {
       removeResolvedMediaTargets([...deletedTargets, ...alreadyAbsentTargets]);
-      renderStats(state.scan?.stats || {});
+      renderStats(mediaStats());
       renderGroups();
     }
 
@@ -2205,6 +2313,7 @@ function setupEvents() {
   elements.deleteRejectedButton.addEventListener("click", openBulkDelete);
   elements.deleteRejectedSubtitlesButton.addEventListener("click", openBulkSubtitleDelete);
   elements.searchInput.addEventListener("input", renderGroups);
+  elements.showIgnoredInput.addEventListener("change", renderGroups);
   elements.subtitleSearchInput.addEventListener("input", () => {
     state.subtitleRenderLimit = SUBTITLE_GROUP_RENDER_BATCH;
     renderSubtitleGroups();

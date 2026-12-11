@@ -387,6 +387,79 @@ function flattenVersions(item, library, keepPreferences = {}) {
   return records.sort((a, b) => b.score.preferenceRank - a.score.preferenceRank);
 }
 
+// Runtimes further apart than this are probably different cuts (theatrical,
+// director's, extended) rather than copies of the same thing.
+export const RUNTIME_DIFFERENCE_LIMIT = 0.05;
+
+function versionDuration(media) {
+  const own = number(media.duration);
+  if (own) return own;
+  return asArray(media.Part).reduce((sum, part) => sum + number(part.duration), 0);
+}
+
+function streamLanguageLabel(stream) {
+  return text(stream.language || stream.languageCode || stream.languageTag);
+}
+
+function streamLanguageValues(stream) {
+  return [stream.languageCode, stream.languageTag, stream.language].filter(Boolean);
+}
+
+// Reasons a group should be checked by a person instead of being cleaned up by
+// auto mode. Files are sorted so files[0] is the suggested keeper.
+export function reviewReasons(item, files, preferences = {}) {
+  const reasons = [];
+
+  const durations = asArray(item.Media).map(versionDuration).filter((value) => value > 0);
+  if (durations.length > 1) {
+    const longest = Math.max(...durations);
+    const shortest = Math.min(...durations);
+    if ((longest - shortest) / longest > RUNTIME_DIFFERENCE_LIMIT) {
+      const minutes = Math.round((longest - shortest) / 60000);
+      reasons.push(
+        `Runtimes differ by ${minutes} min, so these may be different cuts (theatrical, extended, director's)`
+      );
+    }
+  }
+
+  const keeper = files[0];
+  if (keeper) {
+    const keeperVersion = keeper.mediaId || keeper.mediaIndex;
+    const sameVersion = (file) => (file.mediaId || file.mediaIndex) === keeperVersion;
+    const keeperValues = files
+      .filter(sameVersion)
+      .flatMap((file) => file.audioStreams || [])
+      .flatMap(streamLanguageValues);
+    const preferred = Array.isArray(preferences.audioLanguages)
+      ? preferences.audioLanguages.filter(Boolean)
+      : [];
+
+    if (!isUnknownLanguage(keeperValues)) {
+      const missing = new Map();
+      for (const file of files) {
+        if (sameVersion(file)) continue;
+        for (const stream of file.audioStreams || []) {
+          const values = streamLanguageValues(stream);
+          if (isUnknownLanguage(values)) continue;
+          if (values.some((value) => languagesMatch(value, keeperValues))) continue;
+          if (preferred.length && !preferred.some((language) => languagesMatch(language, values))) {
+            continue;
+          }
+          const label = streamLanguageLabel(stream);
+          missing.set(label.toLowerCase(), label);
+        }
+      }
+      if (missing.size) {
+        reasons.push(
+          `The suggested keeper has no ${[...missing.values()].join(", ")} audio, which another version has`
+        );
+      }
+    }
+  }
+
+  return reasons;
+}
+
 function duplicateReason(item) {
   return `${asArray(item.Media).length} media versions`;
 }
@@ -848,6 +921,7 @@ export class PlexClient {
           year: item.year || "",
           duration: number(item.duration),
           reason: duplicateReason(item),
+          reviewReasons: reviewReasons(item, files, this.keepPreferences),
           bestFileId: files[0]?.id || "",
           suggestedFileId: files[0]?.id || "",
           files
@@ -1081,7 +1155,18 @@ export class PlexClient {
     }
 
     await this.request(target, {}, { method: "DELETE" });
-    return { deleted: true, target };
+    const filesOf = (id) =>
+      asArray(asArray(item.Media).find((media) => text(media.id) === id)?.Part).map((part) => ({
+        file: text(part.file),
+        size: number(part.size)
+      }));
+    return {
+      deleted: true,
+      target,
+      title: groupTitle(item),
+      deletedFiles: filesOf(versionId),
+      keptFiles: keepId ? filesOf(keepId) : []
+    };
   }
 
   async deleteSubtitleStream(streamId, extension = "srt", streamKey = "", options = {}) {
