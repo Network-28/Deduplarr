@@ -26,9 +26,11 @@ Everything goes through the Plex API. Deduplarr needs only your Plex URL and tok
 
 - **Duplicate review** for movie and TV libraries, with file paths, video and audio details, and a quality score for each version.
 - **Subtitle cleanup** for external subtitle files (sidecars), grouped by language, forced, and SDH/CC. Embedded subtitles are never touched.
-- **Keep preferences** for containers, video codecs, audio codecs, subtitle languages, subtitle formats, and subtitle flags.
+- **Keep preferences** for containers, video codecs, audio codecs, audio languages, subtitle languages, subtitle formats, and subtitle flags. A version with a preferred audio language always wins over one without it.
+- **Keep all** for items you keep several versions of on purpose (for example 4K plus 1080p for remote streaming). They're hidden from results and never deleted.
+- **Review flags** on items where the suggestion needs a person: versions whose runtimes differ by more than 5% (possibly different cuts), or a suggested keeper that would lose an audio language. Auto mode skips them.
 - **Optional removal of non-preferred subtitle languages.** Subtitles with no language tag are never removed this way.
-- **Manual or auto mode.** Choose keepers group by group, or accept every suggestion and bulk-delete what's left.
+- **Manual or auto mode.** Choose keepers group by group, or accept every safe suggestion and bulk-delete what's left.
 - **Plex library scans** from the top bar, with progress, so Plex is up to date before you look for duplicates.
 - **Scheduled scans** (daily, weekly, or monthly) for media and subtitles. The newest results load when you open the app.
 - **Built-in login** or **reverse-proxy authentication** (Authelia, Authentik, oauth2-proxy, and similar).
@@ -44,7 +46,9 @@ Deleting media can't be undone, so Deduplarr adds several checks:
   - the last remaining copy of an item
   - anything at all, if your keeper has disappeared since the scan
 - **Split movies stay whole.** A movie split into several files (`cd1`/`cd2`) counts as one version, never as duplicates of itself.
+- **Keep all is enforced.** The server refuses to delete any version of an item you set to keep all.
 - **Bulk deletes can be canceled.** They show progress and a log of any failures.
+- **Deletion log.** Every successful delete is appended to `/config/deletions.log` (time, user, the file removed, and the file kept). Download it from Settings.
 
 ## Requirements
 
@@ -112,7 +116,7 @@ Add a container with these settings:
 docker compose pull && docker compose up -d
 ```
 
-Your settings are stored in `/config/config.json` and are kept across updates.
+Your settings are stored in `/config/config.json` and are kept across updates, along with the latest scan results (`/config/scan-results`) and the deletion log (`/config/deletions.log`).
 
 ## Using Deduplarr
 
@@ -121,7 +125,8 @@ Your settings are stored in `/config/config.json` and are kept across updates.
 Click **Scan** to list every item that has more than one media version. Each version shows its path, resolution, codecs, audio, size, and score, and the best one is marked **Suggested**.
 
 - **Manual mode:** pick a keeper in each group, then delete the other versions one at a time.
-- **Auto mode:** keepers are chosen from the suggestions, and **Delete Rejected** removes every non-kept version in one confirmed action.
+- **Auto mode:** keepers are chosen from the suggestions, and **Delete Rejected** removes every non-kept version in one confirmed action. Items marked **Review** (possible different cuts, or a keeper that would lose an audio language) are not auto-selected; pick their keeper yourself.
+- **Keep all:** use it on an item you keep several versions of on purpose. It's hidden from results, left out of the reclaimable total, and never deleted. **Show ignored** brings it back into view so you can undo it.
 
 ### Subtitle Files
 
@@ -138,7 +143,7 @@ If **Delete non-preferred languages** is on, subtitles in languages you didn't l
 In **Settings → Scan Schedules**, set separate media and subtitle schedules: off, daily, weekly, or monthly, at a chosen time.
 
 - **Time zone:** times use the container's time zone (`TZ`), and Settings shows which zone is active.
-- **Results:** the newest results load when you open Media Files or Subtitle Files. They're kept in memory until the container restarts.
+- **Results:** the newest results load when you open Media Files or Subtitle Files. They're saved in `/config/scan-results`, so they survive a container restart.
 - **Timing:** scheduled scans don't trigger a Plex library scan. Schedule them after Plex and any post-processing jobs usually finish.
 
 ## Configuration

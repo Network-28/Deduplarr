@@ -45,7 +45,8 @@ test("deleteMedia deletes a non-kept version after confirming it with Plex", asy
 
   const result = await client().deleteMedia("123", "456", { keepMediaId: "789" });
 
-  assert.deepEqual(result, { deleted: true, target: "/library/metadata/123/media/456" });
+  assert.equal(result.deleted, true);
+  assert.equal(result.target, "/library/metadata/123/media/456");
   assert.deepEqual(
     requests.map((request) => `${request.method} ${request.pathname}`),
     ["GET /library/metadata/123", "DELETE /library/metadata/123/media/456"]
