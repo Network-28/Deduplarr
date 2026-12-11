@@ -1,3 +1,5 @@
+import { languagesMatch } from "./language.js";
+
 const VIDEO_CODEC_POINTS = new Map([
   ["av1", 14],
   ["hevc", 13],
@@ -138,6 +140,21 @@ function hasHdrSignal(record) {
   );
 }
 
+export function audioLanguageValues(record) {
+  return (record.audioStreams || []).flatMap((stream) =>
+    [stream.languageCode, stream.languageTag, stream.language].filter(Boolean)
+  );
+}
+
+// The first preferred audio language the version has, in the user's order.
+function preferredAudioLanguage(record, preferences = {}) {
+  const languages = Array.isArray(preferences.audioLanguages)
+    ? preferences.audioLanguages.filter(Boolean)
+    : [];
+  const values = audioLanguageValues(record);
+  return languages.find((language) => languagesMatch(language, values)) || "";
+}
+
 function preferenceMatches(record, preferences = {}) {
   const containers = normalizedList(preferences.containers);
   const videoCodecs = normalizedList(preferences.videoCodecs);
@@ -227,14 +244,18 @@ export function scoreMedia(record, preferences = {}) {
   }
 
   const preferenceReasons = preferenceMatches(record, preferences);
+  const audioLanguage = preferredAudioLanguage(record, preferences);
+  if (audioLanguage) preferenceReasons.unshift(`Preferred ${audioLanguage.toUpperCase()} audio`);
   reasons.push(...preferenceReasons);
   const qualityValue = clamp(Math.round(score));
   const preferenceValue = preferenceReasons.length;
 
+  // A version in a language you can't watch is never the better copy, so a
+  // preferred audio language outranks every other preference and all quality.
   return {
     value: qualityValue,
     preferenceValue,
-    preferenceRank: preferenceValue * 1000 + qualityValue,
+    preferenceRank: (audioLanguage ? 100000 : 0) + preferenceValue * 1000 + qualityValue,
     preferenceReasons,
     reasons
   };

@@ -8,7 +8,8 @@ import {
   isTrustedProxyAddress,
   markScheduledScanRun,
   publicConfig,
-  saveConfig
+  saveConfig,
+  setGroupIgnored
 } from "./config.js";
 import {
   clearLoginFailures,
@@ -25,6 +26,14 @@ import {
 } from "./auth.js";
 import { PlexClient } from "./plex.js";
 import { trackPlexLibraryRefresh } from "./plex-scan.js";
+import {
+  appendDeletionLog,
+  loadScanResults,
+  pruneMediaResult,
+  pruneSubtitleResult,
+  readDeletionLog,
+  saveScanResult
+} from "./store.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
@@ -74,7 +83,12 @@ function updateScanJob(id, patch) {
   Object.assign(job, patch, { updatedAt: new Date().toISOString() });
   // Keep the newest completed result per kind so scheduled scans, and scans
   // started from another tab, can be loaded by the UI later.
-  if (job.status === "completed") latestScanResults.set(job.kind, job);
+  if (job.status === "completed") {
+    latestScanResults.set(job.kind, job);
+    saveScanResult(job).catch((error) => {
+      console.warn(`Could not save ${job.kind} scan results:`, error.message || error);
+    });
+  }
   return job;
 }
 
@@ -249,6 +263,27 @@ function deleteErrorDetails(error, extra = {}) {
     plexStatusText: error.responseStatusText || "",
     plexBody: error.responseBody || ""
   };
+}
+
+async function recordDeletion(entry) {
+  try {
+    await appendDeletionLog(entry);
+  } catch (error) {
+    console.warn("Could not write the deletion log:", error.message || error);
+  }
+}
+
+function pruneLatestResult(kind, prune) {
+  const job = latestScanResults.get(kind);
+  if (!job?.result) return;
+  job.result = prune(job.result);
+  saveScanResult(job).catch((error) => {
+    console.warn(`Could not save ${kind} scan results:`, error.message || error);
+  });
+}
+
+function ignoredRatingKey(config, ratingKey) {
+  return Object.keys(config.ignoredGroups || {}).some((id) => id.endsWith(`:${ratingKey}`));
 }
 
 function logDeleteFailure(kind, details, error) {
@@ -734,6 +769,26 @@ app.get(
 );
 
 app.post(
+  "/api/ignore",
+  asyncRoute(async (request, response) => {
+    const ignoredGroups = await setGroupIgnored(
+      request.body?.groupId,
+      Boolean(request.body?.ignored),
+      request.body?.title
+    );
+    response.json({ ignoredGroups });
+  })
+);
+
+app.get(
+  "/api/deletion-log",
+  asyncRoute(async (_request, response) => {
+    response.set("Content-Disposition", 'attachment; filename="deduplarr-deletions.log"');
+    response.type("text/plain").send(await readDeletionLog());
+  })
+);
+
+app.post(
   "/api/delete",
   asyncRoute(async (request, response) => {
     const config = await getRuntimeConfig();
@@ -755,15 +810,35 @@ app.post(
       return;
     }
 
+    const ratingKey = String(request.body?.ratingKey || "");
+    if (ignoredRatingKey(config, ratingKey)) {
+      response.status(409).json({
+        error: "This item is set to keep all versions. Stop ignoring it before deleting."
+      });
+      return;
+    }
+
     const client = new PlexClient(config);
     try {
-      response.json(
-        await client.deleteMedia(
-          String(request.body?.ratingKey || ""),
-          String(request.body?.mediaId || ""),
-          { keepMediaId: String(request.body?.keepMediaId || "") }
-        )
+      const result = await client.deleteMedia(
+        ratingKey,
+        String(request.body?.mediaId || ""),
+        { keepMediaId: String(request.body?.keepMediaId || "") }
       );
+      if (result.deleted) {
+        await recordDeletion({
+          kind: "media",
+          user: request.user?.username || "",
+          title: result.title,
+          files: result.deletedFiles,
+          kept: result.keptFiles
+        });
+      }
+      if (result.deleted || result.alreadyAbsent) {
+        const mediaId = String(request.body?.mediaId || "");
+        pruneLatestResult("media", (latest) => pruneMediaResult(latest, ratingKey, mediaId));
+      }
+      response.json(result);
     } catch (error) {
       const details = deleteErrorDetails(error, {
         ratingKey: String(request.body?.ratingKey || ""),
@@ -797,17 +872,30 @@ app.post(
 
     const client = new PlexClient(config);
     try {
-      response.json(
-        await client.deleteSubtitleStream(
-          String(request.body?.streamId || ""),
-          String(request.body?.extension || ""),
-          String(request.body?.streamKey || ""),
-          {
-            ratingKey: String(request.body?.ratingKey || ""),
-            sidecarPath: String(request.body?.sidecarPath || "")
-          }
-        )
+      const result = await client.deleteSubtitleStream(
+        String(request.body?.streamId || ""),
+        String(request.body?.extension || ""),
+        String(request.body?.streamKey || ""),
+        {
+          ratingKey: String(request.body?.ratingKey || ""),
+          sidecarPath: String(request.body?.sidecarPath || "")
+        }
       );
+      if (result.deleted) {
+        await recordDeletion({
+          kind: "subtitle",
+          user: request.user?.username || "",
+          title: String(request.body?.mediaTitle || ""),
+          subtitle: String(request.body?.title || ""),
+          files: [{ file: String(request.body?.sidecarPath || "") }],
+          mediaFile: String(request.body?.mediaFile || "")
+        });
+      }
+      if (result.deleted || result.alreadyAbsent) {
+        const streamId = String(request.body?.streamId || "");
+        pruneLatestResult("subtitles", (latest) => pruneSubtitleResult(latest, streamId));
+      }
+      response.json(result);
     } catch (error) {
       const details = deleteErrorDetails(error, {
         streamId: String(request.body?.streamId || ""),
@@ -840,6 +928,12 @@ app.use((error, _request, response, _next) => {
     error: error.message || "Unexpected server error"
   });
 });
+
+try {
+  for (const [kind, job] of await loadScanResults()) latestScanResults.set(kind, job);
+} catch (error) {
+  console.warn("Could not load saved scan results:", error.message || error);
+}
 
 app.listen(port, () => {
   console.log(`Deduplarr listening on http://localhost:${port}`);

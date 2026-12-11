@@ -116,6 +116,10 @@
                 <i data-lucide="trash-2"></i>
                 <span>Delete Rejected</span>
               </button>
+              <label class="library-chip" title="Show items set to keep all versions">
+                <input id="showIgnoredInput" type="checkbox">
+                <span>Show ignored</span>
+              </label>
               <label class="search-field">
                 <i data-lucide="search"></i>
                 <input id="searchInput" type="search" placeholder="Filter">
@@ -300,7 +304,22 @@
                 <li>The version you chose to keep, or any part of it.</li>
                 <li>The last remaining copy of an item.</li>
                 <li>Anything at all, if your keeper has disappeared since the scan. Rescan and try again.</li>
+                <li>Any version of an item you set to <strong>Keep all</strong>.</li>
               </ul>
+              <p>Every successful delete is recorded in <code>/config/deletions.log</code>, with the file removed and the file kept. Download it from Settings.</p>
+            </section>
+
+            <section class="instructions-section">
+              <div class="section-heading">
+                <h2>Auto Mode</h2>
+                <span class="section-status">What it skips</span>
+              </div>
+              <p>Auto mode accepts the suggested keeper only where that is safe without a look. Items marked <strong>Review</strong> are left for you to decide:</p>
+              <ul class="instruction-list">
+                <li><strong>Possible different cuts.</strong> Versions whose runtimes differ by more than 5% may be theatrical, extended, or director's cuts rather than copies.</li>
+                <li><strong>Audio language would be lost.</strong> The suggested keeper lacks an audio language another version has. With <strong>Audio Languages</strong> set in Keep Preferences, only those languages count.</li>
+              </ul>
+              <p>A version with a preferred audio language always beats one without it, whatever the quality. Use <strong>Keep all</strong> on an item you keep several versions of on purpose, such as a 4K copy plus a 1080p copy for remote streaming. It stays hidden from results and is never deleted. Turn on <strong>Show ignored</strong> to see or restore those items.</p>
             </section>
 
             <section class="instructions-section">
@@ -312,7 +331,7 @@
               <ul class="instruction-list">
                 <li>Media and subtitle schedules are separate.</li>
                 <li>Scheduled scans use the container's time zone. Set <code>TZ</code> on the container; Settings shows the active zone.</li>
-                <li>The latest scheduled results load automatically when you open Media Files or Subtitle Files. They're kept until the container restarts.</li>
+                <li>The latest scheduled results load automatically when you open Media Files or Subtitle Files. They're saved in <code>/config</code>, so they survive a container restart.</li>
                 <li>Monthly schedules on days beyond the current month run on that month's last day.</li>
                 <li>Scheduled Deduplarr scans do not force Plex to scan first.</li>
               </ul>
@@ -357,6 +376,10 @@
                 <input id="allowDeletesInput" name="allowDeletes" type="checkbox">
                 <span>Enable delete buttons</span>
               </label>
+              <p class="settings-note">
+                Every delete is recorded in <code>/config/deletions.log</code>.
+                <a href="/api/deletion-log" download>Download the deletion log</a>
+              </p>
             </div>
             <div class="settings-section">
               <div class="section-heading">
@@ -482,6 +505,17 @@
                     </button>
                     <div class="multi-select-menu" role="listbox" aria-multiselectable="true"></div>
                     <input id="preferredAudioCodecsInput" name="preferredAudioCodecs" type="hidden">
+                  </div>
+                </div>
+                <div class="preference-field">
+                  <span>Audio Languages</span>
+                  <div class="multi-select" data-preference="audioLanguages">
+                    <button class="multi-select-trigger" type="button" aria-haspopup="listbox" aria-expanded="false">
+                      <span class="multi-select-summary">No scan values</span>
+                      <i data-lucide="chevron-down"></i>
+                    </button>
+                    <div class="multi-select-menu" role="listbox" aria-multiselectable="true"></div>
+                    <input id="preferredAudioLanguagesInput" name="preferredAudioLanguages" type="hidden">
                   </div>
                 </div>
               </div>

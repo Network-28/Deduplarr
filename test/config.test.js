@@ -24,7 +24,8 @@ test("settings survive a fresh config read", async (t) => {
     keepPreferences: {
       containers: ["mp4"],
       videoCodecs: ["hevc"],
-      audioCodecs: ["eac3"]
+      audioCodecs: ["eac3"],
+      audioLanguages: ["English", "ja"]
     },
     subtitlePreferences: {
       languages: ["English"],
@@ -62,7 +63,8 @@ test("settings survive a fresh config read", async (t) => {
   assert.deepEqual(loaded.keepPreferences, {
     containers: ["mp4"],
     videoCodecs: ["hevc"],
-    audioCodecs: ["eac3"]
+    audioCodecs: ["eac3"],
+    audioLanguages: ["english", "ja"]
   });
   assert.deepEqual(loaded.subtitlePreferences, {
     languages: ["english"],

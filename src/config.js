@@ -18,7 +18,8 @@ const DEFAULT_EXTERNAL_HEADERS = [
 const DEFAULT_KEEP_PREFERENCES = {
   containers: [],
   videoCodecs: [],
-  audioCodecs: []
+  audioCodecs: [],
+  audioLanguages: []
 };
 const DEFAULT_SUBTITLE_PREFERENCES = {
   languages: [],
@@ -146,7 +147,8 @@ function keepPreferences(value = {}) {
   return {
     containers: cleanPreferenceList(value.containers),
     videoCodecs: cleanPreferenceList(value.videoCodecs),
-    audioCodecs: cleanPreferenceList(value.audioCodecs)
+    audioCodecs: cleanPreferenceList(value.audioCodecs),
+    audioLanguages: cleanPreferenceList(value.audioLanguages)
   };
 }
 
@@ -174,6 +176,27 @@ function scanSchedules(value = {}, fallback = DEFAULT_SCAN_SCHEDULES) {
     media: scanSchedule(value.media || {}, fallback.media || DEFAULT_SCAN_SCHEDULE),
     subtitles: scanSchedule(value.subtitles || {}, fallback.subtitles || DEFAULT_SCAN_SCHEDULE)
   };
+}
+
+const IGNORED_GROUP_ID = /^[\w.-]{1,64}:[\w.-]{1,64}$/;
+
+// Items the user keeps every version of on purpose (for example a 4K copy
+// plus a 1080p copy for remote streaming). Keyed by "libraryKey:ratingKey".
+function ignoredGroups(value = {}) {
+  const result = {};
+  if (!value || typeof value !== "object" || Array.isArray(value)) return result;
+  for (const [id, entry] of Object.entries(value)) {
+    if (!IGNORED_GROUP_ID.test(id)) continue;
+    result[id] = {
+      title: String(entry?.title || "").slice(0, 300),
+      ignoredAt: scanLastRunAt(entry?.ignoredAt)
+    };
+  }
+  return result;
+}
+
+export function isValidGroupId(id) {
+  return IGNORED_GROUP_ID.test(String(id || ""));
 }
 
 export function defaultAuthConfig(storedAuth = {}) {
@@ -240,6 +263,7 @@ export async function getRuntimeConfig() {
       stored.subtitlePreferences || DEFAULT_SUBTITLE_PREFERENCES
     ),
     scanSchedules: scanSchedules(stored.scanSchedules || DEFAULT_SCAN_SCHEDULES),
+    ignoredGroups: ignoredGroups(stored.ignoredGroups),
     auth,
     sessionSecret:
       process.env.SESSION_SECRET || stored.sessionSecret || processSessionSecret
@@ -343,6 +367,26 @@ async function markScheduledScanRunUnlocked(kind, startedAt) {
   return schedules;
 }
 
+export function setGroupIgnored(groupId, ignored, title = "") {
+  return withConfigLock(async () => {
+    const id = String(groupId || "");
+    if (!isValidGroupId(id)) {
+      const error = new Error("Unknown duplicate group.");
+      error.status = 400;
+      throw error;
+    }
+    const current = await readStoredConfig();
+    const groups = ignoredGroups(current.ignoredGroups);
+    if (ignored) {
+      groups[id] = { title: String(title || "").slice(0, 300), ignoredAt: new Date().toISOString() };
+    } else {
+      delete groups[id];
+    }
+    await writeStoredConfig({ ...current, ignoredGroups: groups });
+    return groups;
+  });
+}
+
 export function publicConfig(config) {
   return {
     plexUrl: config.plexUrl,
@@ -353,6 +397,7 @@ export function publicConfig(config) {
     keepPreferences: config.keepPreferences,
     subtitlePreferences: config.subtitlePreferences,
     scanSchedules: config.scanSchedules,
+    ignoredGroups: config.ignoredGroups || {},
     serverTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
     auth: {
       mode: config.auth.mode,

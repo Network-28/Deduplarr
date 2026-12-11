@@ -922,7 +922,60 @@ button {
 }
 
 .preferences-grid {
-  grid-template-columns: minmax(150px, 0.5fr) repeat(3, minmax(180px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+}
+
+.settings-note {
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.settings-note a {
+  color: var(--accent);
+}
+
+.review-note {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(230, 170, 60, 0.1);
+  color: #ffe7b8;
+  font-size: 13px;
+}
+
+.review-note svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+
+.pill.review-pill {
+  color: #ffe7b8;
+  border-color: rgba(230, 170, 60, 0.55);
+  background: rgba(230, 170, 60, 0.12);
+}
+
+.duplicate-group.ignored-group {
+  opacity: 0.6;
+}
+
+.text-button {
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  min-height: 24px;
+  padding: 0 8px;
+  cursor: pointer;
+}
+
+.text-button:hover {
+  color: var(--text);
 }
 
 .subtitle-preferences-grid {
